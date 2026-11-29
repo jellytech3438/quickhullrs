@@ -14,16 +14,134 @@ pub(crate) fn parse_off(output: &str) -> Result<ConvexHull, ConvexHullError> {
     Ok(hull)
 }
 
+pub(crate) fn parse_direct_hull_metadata(metadata: &str) -> Result<ConvexHull, ConvexHullError> {
+    let mut tokens = metadata.split_whitespace();
+    let dimension = parse_count(tokens.next(), "direct hull dimension")?;
+    let vertex_count = parse_count(tokens.next(), "direct hull vertex count")?;
+    let mut vertices = Vec::with_capacity(vertex_count);
+    for _ in 0..vertex_count {
+        let mut vertex = Vec::with_capacity(dimension);
+        for _ in 0..dimension {
+            vertex.push(parse_finite(
+                tokens.next(),
+                "direct hull vertex coordinate",
+            )?);
+        }
+        vertices.push(vertex);
+    }
+
+    let facet_count = parse_count(tokens.next(), "direct hull facet count")?;
+    let mut facets = Vec::with_capacity(facet_count);
+    for _ in 0..facet_count {
+        let count = parse_count(tokens.next(), "direct hull facet vertex count")?;
+        let mut facet = Vec::with_capacity(count);
+        for _ in 0..count {
+            let index = parse_count(tokens.next(), "direct hull facet vertex index")?;
+            if index >= vertex_count {
+                return Err(ConvexHullError::InvalidOutput(
+                    "direct hull facet vertex index is invalid".into(),
+                ));
+            }
+            facet.push(index);
+        }
+        facets.push(facet);
+    }
+
+    let mut facet_identifiers = Vec::with_capacity(facet_count);
+    let mut facet_normals = Vec::with_capacity(facet_count);
+    let mut facet_offsets = Vec::with_capacity(facet_count);
+    for _ in 0..facet_count {
+        facet_identifiers.push(parse_count(tokens.next(), "direct facet identifier")?);
+        let mut normal = Vec::with_capacity(dimension);
+        for _ in 0..dimension {
+            normal.push(parse_finite(tokens.next(), "direct facet normal")?);
+        }
+        facet_offsets.push(parse_finite(tokens.next(), "direct facet offset")?);
+        facet_normals.push(normal);
+    }
+
+    let mut facet_neighbors = Vec::with_capacity(facet_count);
+    for facet_index in 0..facet_count {
+        let count = parse_count(tokens.next(), "direct facet neighbor count")?;
+        let mut neighbors = Vec::with_capacity(count);
+        for _ in 0..count {
+            let neighbor = parse_signed_count(tokens.next(), "direct facet neighbor")?;
+            if neighbor >= 0
+                && (neighbor as usize >= facet_count || neighbor as usize == facet_index)
+            {
+                return Err(ConvexHullError::InvalidOutput(
+                    "direct facet neighbor index is invalid".into(),
+                ));
+            }
+            neighbors.push(neighbor);
+        }
+        facet_neighbors.push(neighbors);
+    }
+
+    let point_count = parse_count(tokens.next(), "direct point count")?;
+    let mut point_facets = Vec::with_capacity(point_count);
+    for _ in 0..point_count {
+        let count = parse_count(tokens.next(), "direct point facet count")?;
+        let mut incident = Vec::with_capacity(count);
+        for _ in 0..count {
+            let facet = parse_count(tokens.next(), "direct point facet index")?;
+            if facet >= facet_count {
+                return Err(ConvexHullError::InvalidOutput(
+                    "direct point facet index is invalid".into(),
+                ));
+            }
+            incident.push(facet);
+        }
+        point_facets.push(incident);
+    }
+
+    let area_count = parse_count(tokens.next(), "direct facet area count")?;
+    if area_count != facet_count {
+        return Err(ConvexHullError::InvalidOutput(
+            "direct facet area count does not match facet count".into(),
+        ));
+    }
+    let mut facet_areas = Vec::with_capacity(area_count);
+    for _ in 0..area_count {
+        facet_areas.push(parse_finite(tokens.next(), "direct facet area")?);
+    }
+    let surface_area = parse_finite(tokens.next(), "direct total area")?;
+    let direct_volume = parse_finite(tokens.next(), "direct total volume")?;
+    if tokens.next().is_some() {
+        return Err(ConvexHullError::InvalidOutput(
+            "unexpected trailing data in direct hull metadata".into(),
+        ));
+    }
+
+    let volume = direct_volume;
+
+    let hull = ConvexHull {
+        dimension,
+        vertices,
+        facets,
+        facet_normals,
+        facet_offsets,
+        facet_neighbors,
+        point_facets,
+        surface_area,
+        volume,
+        facet_identifiers,
+        triangulated_vertices: Vec::new(),
+        triangulated_facets: Vec::new(),
+        triangulated_edge_count: 0,
+        facet_areas,
+        facet_centrums: Vec::new(),
+        facet_inner_planes: Vec::new(),
+        facet_outer_planes: Vec::new(),
+        facet_assigned_points: Vec::new(),
+    };
+    Ok(hull)
+}
+
 pub(crate) struct ConvexHullMetadata {
-    pub facet_normals: Vec<Vec<f64>>,
-    pub facet_offsets: Vec<f64>,
-    pub facet_neighbors: Vec<Vec<isize>>,
-    pub point_facets: Vec<Vec<usize>>,
-    pub facet_identifiers: Vec<usize>,
     pub triangulated_vertices: Vec<Vec<f64>>,
     pub triangulated_facets: Vec<Vec<usize>>,
     pub triangulated_edge_count: usize,
-    pub facet_areas: Vec<f64>,
     pub facet_centrums: Vec<Vec<f64>>,
     pub facet_inner_planes: Vec<crate::FacetPlane>,
     pub facet_outer_planes: Vec<crate::FacetPlane>,
@@ -38,116 +156,10 @@ pub(crate) fn parse_convex_hull_metadata(
     let data = hull_output_data(output);
     let tokens: Vec<_> = data.split_whitespace().collect();
     let (_, mut cursor) = parse_off_prefix(output)?;
-    let normal_dimension = parse_count(tokens.get(cursor).copied(), "normal dimension")?;
-    cursor += 1;
-    if normal_dimension != hull.dimension + 1 {
-        return Err(ConvexHullError::InvalidOutput(
-            "normal output dimension does not equal hull dimension + 1".into(),
-        ));
-    }
-    let normal_count = parse_count(tokens.get(cursor).copied(), "normal count")?;
-    cursor += 1;
-    if normal_count != hull.facets.len() {
-        return Err(ConvexHullError::InvalidOutput(
-            "normal count does not match hull facet count".into(),
-        ));
-    }
-
-    let mut facet_normals = Vec::with_capacity(normal_count);
-    let mut facet_offsets = Vec::with_capacity(normal_count);
-    for _ in 0..normal_count {
-        let mut normal = Vec::with_capacity(hull.dimension);
-        for _ in 0..hull.dimension {
-            normal.push(parse_finite(
-                tokens.get(cursor).copied(),
-                "facet normal coordinate",
-            )?);
-            cursor += 1;
-        }
-        facet_offsets.push(parse_finite(
-            tokens.get(cursor).copied(),
-            "facet normal offset",
-        )?);
-        cursor += 1;
-        facet_normals.push(normal);
-    }
-
-    let neighbor_facet_count = parse_count(tokens.get(cursor).copied(), "neighbor facet count")?;
-    cursor += 1;
-    if neighbor_facet_count != hull.facets.len() {
-        return Err(ConvexHullError::InvalidOutput(
-            "neighbor facet count does not match hull facet count".into(),
-        ));
-    }
-    let mut facet_neighbors = Vec::with_capacity(neighbor_facet_count);
-    for facet_index in 0..neighbor_facet_count {
-        let count = parse_count(tokens.get(cursor).copied(), "facet neighbor count")?;
-        cursor += 1;
-        let mut neighbors = Vec::with_capacity(count);
-        for _ in 0..count {
-            let neighbor = parse_signed_count(tokens.get(cursor).copied(), "facet neighbor index")?;
-            cursor += 1;
-            if !neighbor.is_negative()
-                && (neighbor as usize >= hull.facets.len() || neighbor as usize == facet_index)
-            {
-                return Err(ConvexHullError::InvalidOutput(
-                    "facet neighbor index is invalid".into(),
-                ));
-            }
-            neighbors.push(neighbor);
-        }
-        facet_neighbors.push(neighbors);
-    }
-
-    let point_count = parse_count(tokens.get(cursor).copied(), "point incidence count")?;
-    cursor += 1;
-    if point_count != input_point_count {
-        return Err(ConvexHullError::InvalidOutput(
-            "point incidence count does not match input point count".into(),
-        ));
-    }
-    let mut point_facets = Vec::with_capacity(point_count);
-    for _ in 0..point_count {
-        let count = parse_count(tokens.get(cursor).copied(), "incident facet count")?;
-        cursor += 1;
-        let mut facets = Vec::with_capacity(count);
-        for _ in 0..count {
-            let facet = parse_count(tokens.get(cursor).copied(), "incident facet index")?;
-            cursor += 1;
-            if facet >= hull.facets.len() {
-                return Err(ConvexHullError::InvalidOutput(
-                    "point incidence facet index is invalid".into(),
-                ));
-            }
-            facets.push(facet);
-        }
-        point_facets.push(facets);
-    }
-
-    let identifier_count = parse_count(tokens.get(cursor).copied(), "facet identifier count")?;
-    cursor += 1;
-    if identifier_count != hull.facets.len() {
-        return Err(ConvexHullError::InvalidOutput(
-            "facet identifier count does not match hull facet count".into(),
-        ));
-    }
-    let mut facet_identifiers = Vec::with_capacity(identifier_count);
-    for _ in 0..identifier_count {
-        facet_identifiers.push(parse_count(
-            tokens.get(cursor).copied(),
-            "facet identifier",
-        )?);
-        cursor += 1;
-    }
 
     let triangulated_dimension =
         parse_count(tokens.get(cursor).copied(), "triangulated dimension")?;
     cursor += 1;
-    if triangulated_dimension != hull.dimension {
-        return Err(ConvexHullError::InvalidOutput(
-            "triangulated dimension does not match hull dimension".into(),
-        ));
-    }
     let triangulated_vertex_count =
         parse_count(tokens.get(cursor).copied(), "triangulated vertex count")?;
     cursor += 1;
@@ -187,25 +199,6 @@ pub(crate) fn parse_convex_hull_metadata(
             facet.push(index);
         }
         triangulated_facets.push(facet);
-    }
-
-    let facet_area_count = parse_count(tokens.get(cursor).copied(), "facet area count")?;
-    cursor += 1;
-    if facet_area_count != hull.facets.len() {
-        return Err(ConvexHullError::InvalidOutput(
-            "facet area count does not match hull facet count".into(),
-        ));
-    }
-    let mut facet_areas = Vec::with_capacity(facet_area_count);
-    for _ in 0..facet_area_count {
-        let area = parse_finite(tokens.get(cursor).copied(), "facet area")?;
-        cursor += 1;
-        if area < 0.0 {
-            return Err(ConvexHullError::InvalidOutput(
-                "facet area must not be negative".into(),
-            ));
-        }
-        facet_areas.push(area);
     }
 
     let centrum_dimension = parse_count(tokens.get(cursor).copied(), "facet centrum dimension")?;
@@ -260,16 +253,16 @@ pub(crate) fn parse_convex_hull_metadata(
                 "assigned-point facet count does not match hull facet count".into(),
             ));
         }
-        for (facet_index, assigned) in facet_assigned_points.iter_mut().enumerate() {
+        for assigned in &mut facet_assigned_points {
             let count = parse_count(tokens.get(cursor).copied(), "assigned-point count")?;
             cursor += 1;
             for _ in 0..count {
                 let point = parse_count(tokens.get(cursor).copied(), "assigned point index")?;
                 cursor += 1;
                 if point >= input_point_count {
-                    return Err(ConvexHullError::InvalidOutput(format!(
-                        "assigned point index is invalid for facet {facet_index}"
-                    )));
+                    return Err(ConvexHullError::InvalidOutput(
+                        "assigned point index is outside input point range".into(),
+                    ));
                 }
                 assigned.push(point);
             }
@@ -282,21 +275,15 @@ pub(crate) fn parse_convex_hull_metadata(
         ));
     }
 
-    Ok(ConvexHullMetadata {
-        facet_normals,
-        facet_offsets,
-        facet_neighbors,
-        point_facets,
-        facet_identifiers,
+    return Ok(ConvexHullMetadata {
         triangulated_vertices,
         triangulated_facets,
         triangulated_edge_count,
-        facet_areas,
         facet_centrums,
         facet_inner_planes,
         facet_outer_planes,
         facet_assigned_points,
-    })
+    });
 }
 
 pub(crate) fn parse_off_prefix(output: &str) -> Result<(ConvexHull, usize), ConvexHullError> {
@@ -743,10 +730,23 @@ pub(crate) fn parse_voronoi(
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_convex_hull_metadata, parse_delaunay, parse_halfspace_intersection, parse_off,
-        parse_off_prefix, parse_voronoi,
+        parse_convex_hull_metadata, parse_delaunay, parse_direct_hull_metadata,
+        parse_halfspace_intersection, parse_off, parse_off_prefix, parse_voronoi,
     };
     use crate::VoronoiVertex;
+
+    #[test]
+    fn parses_direct_libqhull_metadata() {
+        let metadata = "3\n4\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n4\n3 0 1 2\n3 0 1 3\n3 0 2 3\n3 1 2 3\n1 0 0 -1 -0.1\n2 1 0 0 -0.1\n3 0 1 0 -0.1\n4 0 0 1 -0.1\n3 1 2 3\n3 0 2 3\n3 0 1 3\n3 0 1 2\n4\n1 0\n1 1\n1 2\n1 3\n4\n0.5\n0.5\n0.5\n0.5\n2.598076211 1.0\n";
+        let hull = parse_direct_hull_metadata(metadata).unwrap();
+        assert_eq!(hull.dimension, 3);
+        assert_eq!(hull.vertices.len(), 4);
+        assert_eq!(hull.facets.len(), 4);
+        assert_eq!(hull.facet_identifiers.len(), 4);
+        assert_eq!(hull.point_facets.len(), 4);
+        assert_eq!(hull.facet_areas.len(), 4);
+        assert_eq!(hull.facet_neighbors.len(), 4);
+    }
 
     #[test]
     fn parses_off_and_discards_interior_points() {
@@ -766,31 +766,19 @@ mod tests {
             "Convex hull of 6 points in 2-d:\n\n",
             "2\n6 4 4\n-1 -1\n2 -1\n2 2\n-1 2\n0.1 0.2\n0.4 1\n",
             "2 0 1\n2 1 2\n2 3 0\n2 2 3\n",
-            "3\n4\n-0 -1 -1\n1 -0 -2\n-1 0 -1\n-0 1 -2\n",
-            "4\n2 2 1\n2 0 3\n2 0 3\n2 1 2\n",
-            "6\n2 0 2\n2 1 0\n2 3 1\n2 2 3\n0\n0\n",
-            "4\n1\n2\n6\n8\n",
-            "2\n6 4 4\n-1 -1\n2 -1\n2 2\n-1 2\n0.1 0.2\n0.4 1\n",
+            "2 6 4 4\n-1 -1\n2 -1\n2 2\n-1 2\n0.1 0.2\n0.4 1\n",
             "2 0 1\n2 1 2\n2 3 0\n2 2 3\n",
-            "4\n2\n2\n2\n2\n",
-            "2\n4\n-1 0\n0 -1\n1 0\n0 1\n",
-            "3\n4\n-1 0 -1\n0 -1 -1\n1 0 -1\n0 1 -1\n",
-            "3\n4\n-1 0 -1.1\n0 -1 -1.1\n1 0 -1.1\n0 1 -1.1\n",
+            "2 4\n-1 0\n0 -1\n1 0\n0 1\n",
+            "3 4\n-1 0 -1\n1 0 -1\n-1 0 -1\n0 1 -1\n",
+            "3 4\n-1 0 -1.1\n1 0 -1.1\n-1 0 -1.1\n0 1 -1.1\n",
         );
         let (hull, _) = parse_off_prefix(output).unwrap();
         let metadata = parse_convex_hull_metadata(output, &hull, 6).unwrap();
 
         assert_eq!(hull.vertices.len(), 4);
-        assert_eq!(metadata.facet_normals.len(), 4);
-        assert_eq!(metadata.facet_offsets.len(), 4);
-        assert_eq!(metadata.facet_neighbors.len(), 4);
-        assert_eq!(metadata.point_facets.len(), 6);
-        assert_eq!(metadata.point_facets[4], Vec::<usize>::new());
-        assert_eq!(metadata.facet_identifiers, vec![1, 2, 6, 8]);
         assert_eq!(metadata.triangulated_vertices.len(), 6);
         assert_eq!(metadata.triangulated_facets.len(), 4);
         assert_eq!(metadata.triangulated_edge_count, 4);
-        assert_eq!(metadata.facet_areas, vec![2.0, 2.0, 2.0, 2.0]);
         assert_eq!(metadata.facet_centrums.len(), 4);
         assert_eq!(metadata.facet_inner_planes.len(), 4);
         assert_eq!(metadata.facet_outer_planes.len(), 4);

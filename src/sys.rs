@@ -44,6 +44,9 @@ pub type PFN_qh_memfreeshort =
     unsafe extern "C" fn(qh: *mut qhT, curlong: *mut c_int, totlong: *mut c_int);
 
 #[allow(non_camel_case_types)]
+pub type PFN_qh_getarea = unsafe extern "C" fn(qh: *mut qhT, facetlist: *mut c_void);
+
+#[allow(non_camel_case_types)]
 pub type PFN_qh_qhull = unsafe extern "C" fn(qh: *mut qhT);
 
 #[allow(non_camel_case_types)]
@@ -51,6 +54,3 @@ pub type PFN_qh_check_output = unsafe extern "C" fn(qh: *mut qhT);
 
 #[allow(non_camel_case_types)]
 pub type PFN_qh_produce_output = unsafe extern "C" fn(qh: *mut qhT);
-
-#[allow(non_camel_case_types)]
-pub type PFN_qh_getarea = unsafe extern "C" fn(qh: *mut qhT, facetlist: *mut c_void);

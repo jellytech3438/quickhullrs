@@ -1,7 +1,9 @@
 use crate::{
     QhullFunctions, QhullLibrary,
     ffi::coordT,
-    format::{parse_convex_hull_metadata, parse_halfspace_intersection, parse_off_prefix},
+    format::{
+        parse_convex_hull_metadata, parse_direct_hull_metadata, parse_halfspace_intersection,
+    },
     sys,
 };
 use std::{
@@ -14,11 +16,12 @@ unsafe extern "C" {
     fn qhull_context_outfile(qh: *mut sys::qhT) -> *mut sys::FILE;
     fn qhull_context_errfile(qh: *mut sys::qhT) -> *mut sys::FILE;
     fn qhull_context_facet_list(qh: *mut sys::qhT) -> *mut c_void;
-    fn qhull_context_read_area_volume(
+    fn qhull_context_read_direct_hull_metadata(
         qh: *mut sys::qhT,
-        area: *mut coordT,
-        volume: *mut coordT,
+        data: *mut *mut c_char,
+        length: *mut usize,
     ) -> c_int;
+    fn qhull_context_free_direct_hull_metadata(buffer: *mut c_char);
     fn qhull_context_read_output(
         qh: *mut sys::qhT,
         data: *mut *mut c_char,
@@ -377,16 +380,22 @@ impl<'a> QhullContext<'a> {
         self.read_stream(qhull_context_read_error)
     }
 
-    fn read_area_volume(&self) -> Result<(coordT, coordT), ConvexHullError> {
-        let mut area = 0.0;
-        let mut volume = 0.0;
-        let result = unsafe { qhull_context_read_area_volume(self.raw, &mut area, &mut volume) };
-        if result != 0 || !area.is_finite() || !volume.is_finite() {
+    fn read_direct_hull_metadata(&self) -> Result<String, ConvexHullError> {
+        let mut buffer = ptr::null_mut();
+        let mut length = 0;
+        let result =
+            unsafe { qhull_context_read_direct_hull_metadata(self.raw, &mut buffer, &mut length) };
+        if result != 0 || buffer.is_null() {
             return Err(ConvexHullError::Context(
-                "Qhull did not produce finite area and volume values".into(),
+                "could not read direct libqhull_r hull metadata".into(),
             ));
         }
-        Ok((area, volume))
+        let metadata = unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(buffer.cast::<u8>(), length))
+                .into_owned()
+        };
+        unsafe { qhull_context_free_direct_hull_metadata(buffer) };
+        Ok(metadata)
     }
 }
 
@@ -427,7 +436,8 @@ impl QhullLibrary {
     ) -> Result<ConvexHull, ConvexHullError> {
         validate_points(points, dimension)?;
         validate_qhull_options(&options.qhull)?;
-        let mut arguments = vec!["o", "n", "Fn", "FN", "FI", "Ft", "Fa", "FC", "Fi", "Fo"];
+        validate_filter_options(&options.qhull, dimension, points.len() / dimension)?;
+        let mut arguments = vec!["o", "Ft", "FC", "Fi", "Fo"];
         if options.qhull.keep_coplanar || options.qhull.keep_interior {
             arguments.push("Fc");
         }
@@ -439,29 +449,21 @@ impl QhullLibrary {
         owned_arguments.extend(options);
         let command = format!("qhull {}", owned_arguments.join(" "));
 
-        let (output, surface_area, volume) = self.run_qhull_with_count_and_area(
+        let (output, direct_metadata) = self.run_qhull_with_count_and_metadata(
             points,
             dimension,
             points.len() / dimension,
             &command,
         )?;
-        let (mut hull, _) = parse_off_prefix(&output)?;
-        let metadata = parse_convex_hull_metadata(&output, &hull, points.len() / dimension)?;
-        hull.facet_normals = metadata.facet_normals;
-        hull.facet_offsets = metadata.facet_offsets;
-        hull.facet_neighbors = metadata.facet_neighbors;
-        hull.point_facets = metadata.point_facets;
-        hull.facet_identifiers = metadata.facet_identifiers;
-        hull.triangulated_vertices = metadata.triangulated_vertices;
-        hull.triangulated_facets = metadata.triangulated_facets;
-        hull.triangulated_edge_count = metadata.triangulated_edge_count;
-        hull.facet_areas = metadata.facet_areas;
-        hull.facet_centrums = metadata.facet_centrums;
-        hull.facet_inner_planes = metadata.facet_inner_planes;
-        hull.facet_outer_planes = metadata.facet_outer_planes;
-        hull.facet_assigned_points = metadata.facet_assigned_points;
-        hull.surface_area = surface_area;
-        hull.volume = volume;
+        let mut hull = parse_direct_hull_metadata(&direct_metadata)?;
+        let output_metadata = parse_convex_hull_metadata(&output, &hull, points.len() / dimension)?;
+        hull.triangulated_vertices = output_metadata.triangulated_vertices;
+        hull.triangulated_facets = output_metadata.triangulated_facets;
+        hull.triangulated_edge_count = output_metadata.triangulated_edge_count;
+        hull.facet_centrums = output_metadata.facet_centrums;
+        hull.facet_inner_planes = output_metadata.facet_inner_planes;
+        hull.facet_outer_planes = output_metadata.facet_outer_planes;
+        hull.facet_assigned_points = output_metadata.facet_assigned_points;
         Ok(hull)
     }
 
@@ -487,6 +489,7 @@ impl QhullLibrary {
     ) -> Result<DelaunayTriangulation, DelaunayError> {
         validate_points(points, dimension)?;
         validate_qhull_options(&options.qhull)?;
+        validate_filter_options(&options.qhull, dimension, points.len() / dimension)?;
         if options.furthest_site && options.random_site {
             return Err(QhullComputeError::InvalidInput(
                 "furthest-site and random-site modes cannot be enabled together",
@@ -544,6 +547,7 @@ impl QhullLibrary {
     ) -> Result<VoronoiDiagram, VoronoiError> {
         validate_points(points, dimension)?;
         validate_qhull_options(&options.qhull)?;
+        validate_filter_options(&options.qhull, dimension, points.len() / dimension)?;
         if options.furthest_site && options.random_site {
             return Err(QhullComputeError::InvalidInput(
                 "furthest-site and random-site modes cannot be enabled together",
@@ -680,19 +684,19 @@ impl QhullLibrary {
             .map(|(output, _)| output)
     }
 
-    fn run_qhull_with_count_and_area(
+    fn run_qhull_with_count_and_metadata(
         &self,
         points: &[coordT],
         dimension: usize,
         point_count: usize,
         command_text: &str,
-    ) -> Result<(String, coordT, coordT), QhullComputeError> {
-        let (output, measures) =
+    ) -> Result<(String, String), QhullComputeError> {
+        let (output, direct_metadata) =
             self.run_qhull_internal(points, dimension, point_count, command_text, true)?;
-        let (area, volume) = measures.ok_or_else(|| {
-            QhullComputeError::Context("Qhull area calculation was not performed".into())
+        let direct_metadata = direct_metadata.ok_or_else(|| {
+            QhullComputeError::Context("Qhull direct hull metadata was not produced".into())
         })?;
-        Ok((output, area, volume))
+        Ok((output, direct_metadata))
     }
 
     fn run_qhull_internal(
@@ -701,8 +705,8 @@ impl QhullLibrary {
         dimension: usize,
         point_count: usize,
         command_text: &str,
-        calculate_area: bool,
-    ) -> Result<(String, Option<(coordT, coordT)>), QhullComputeError> {
+        read_metadata: bool,
+    ) -> Result<(String, Option<String>), QhullComputeError> {
         let dimension = c_int::try_from(dimension).map_err(|_| {
             QhullComputeError::InvalidInput("dimension exceeds Qhull's integer range")
         })?;
@@ -735,15 +739,15 @@ impl QhullLibrary {
             });
         }
 
-        let measures = if calculate_area {
+        let direct_metadata = if read_metadata {
             unsafe {
                 (self.fns().qh_getarea)(context.raw, qhull_context_facet_list(context.raw));
             }
-            Some(context.read_area_volume()?)
+            Some(context.read_direct_hull_metadata()?)
         } else {
             None
         };
-        Ok((context.read_output()?, measures))
+        Ok((context.read_output()?, direct_metadata))
     }
 }
 
@@ -866,6 +870,41 @@ fn validate_qhull_options(options: &QhullOptions) -> Result<(), QhullComputeErro
         if !filter.threshold.is_finite() {
             return Err(QhullComputeError::InvalidInput(
                 "facet normal filter thresholds must be finite",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_filter_options(
+    options: &QhullOptions,
+    dimension: usize,
+    point_count: usize,
+) -> Result<(), QhullComputeError> {
+    for point in options
+        .good_facet_point
+        .into_iter()
+        .chain(options.good_visible_facet_point)
+    {
+        let index = if point < 0 {
+            point_count as i64 + point as i64
+        } else {
+            point as i64
+        };
+        if index < 0 || index >= point_count as i64 {
+            return Err(QhullComputeError::InvalidInput(
+                "good-facet point index is outside the input point range",
+            ));
+        }
+    }
+    for filter in options
+        .drop_normal_below
+        .iter()
+        .chain(&options.drop_normal_above)
+    {
+        if filter.coordinate >= dimension {
+            return Err(QhullComputeError::InvalidInput(
+                "facet normal filter coordinate is outside the hull dimension",
             ));
         }
     }
