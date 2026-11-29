@@ -25,6 +25,7 @@ macro_rules! statically_linked_qhull_library {
             fn qh_qhull(qh: *mut $crate::ffi::qhT);
             fn qh_check_output(qh: *mut $crate::ffi::qhT);
             fn qh_produce_output(qh: *mut $crate::ffi::qhT);
+            fn qh_getarea(qh: *mut $crate::ffi::qhT, facetlist: *mut ::std::ffi::c_void);
         }
 
         let fns = $crate::QhullFunctions {
@@ -35,6 +36,7 @@ macro_rules! statically_linked_qhull_library {
             qh_qhull,
             qh_check_output,
             qh_produce_output,
+            qh_getarea,
         };
 
         $crate::QhullLibrary::from_functions(fns, &raw const qh_version)

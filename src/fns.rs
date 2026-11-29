@@ -19,6 +19,7 @@ pub struct QhullFunctions {
     pub qh_qhull: sys::PFN_qh_qhull,
     pub qh_check_output: sys::PFN_qh_check_output,
     pub qh_produce_output: sys::PFN_qh_produce_output,
+    pub qh_getarea: sys::PFN_qh_getarea,
 }
 
 impl QhullFunctions {
@@ -42,6 +43,7 @@ impl QhullFunctions {
             qh_qhull: load_sym!("qh_qhull"),
             qh_check_output: load_sym!("qh_check_output"),
             qh_produce_output: load_sym!("qh_produce_output"),
+            qh_getarea: load_sym!("qh_getarea"),
         })
     }
 }

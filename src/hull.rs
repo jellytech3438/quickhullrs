@@ -1,11 +1,11 @@
 use crate::{
     QhullFunctions, QhullLibrary,
     ffi::coordT,
-    format::{parse_halfspace_intersection, parse_off},
+    format::{parse_convex_hull_metadata, parse_halfspace_intersection, parse_off_prefix},
     sys,
 };
 use std::{
-    ffi::{CString, c_char, c_int},
+    ffi::{CString, c_char, c_int, c_void},
     ptr,
 };
 
@@ -13,6 +13,12 @@ unsafe extern "C" {
     fn qhull_context_create() -> *mut sys::qhT;
     fn qhull_context_outfile(qh: *mut sys::qhT) -> *mut sys::FILE;
     fn qhull_context_errfile(qh: *mut sys::qhT) -> *mut sys::FILE;
+    fn qhull_context_facet_list(qh: *mut sys::qhT) -> *mut c_void;
+    fn qhull_context_read_area_volume(
+        qh: *mut sys::qhT,
+        area: *mut coordT,
+        volume: *mut coordT,
+    ) -> c_int;
     fn qhull_context_read_output(
         qh: *mut sys::qhT,
         data: *mut *mut c_char,
@@ -33,6 +39,55 @@ pub struct ConvexHull {
     pub dimension: usize,
     pub vertices: Vec<Vec<f64>>,
     pub facets: Vec<Vec<usize>>,
+    /// Outward-facing unit normal for each facet. Rows align with `facets`.
+    pub facet_normals: Vec<Vec<f64>>,
+    /// Offset in `normal · point + offset = 0`. Rows align with `facets`.
+    pub facet_offsets: Vec<f64>,
+    /// Adjacent facet indices for each facet.
+    pub facet_neighbors: Vec<Vec<usize>>,
+    /// Incident facet indices for each input point, including empty entries
+    /// for interior points.
+    pub point_facets: Vec<Vec<usize>>,
+    /// Total facet area reported by Qhull.
+    pub surface_area: f64,
+    /// Enclosed volume reported by Qhull (area for 2D hulls).
+    pub volume: f64,
+}
+
+/// Precision and input-joggling options shared by Qhull calculations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QhullOptions {
+    /// Add random perturbation using `QJ`; `Some(0.0)` requests Qhull's default
+    /// perturbation, and a positive value sets the maximum perturbation.
+    pub joggle: Option<f64>,
+    /// Request exact facet merging with `Qx`.
+    pub exact_merges: bool,
+    /// Set Qhull's maximum roundoff error with `E`.
+    pub max_roundoff: Option<f64>,
+}
+
+/// Options for convex-hull construction.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConvexHullOptions {
+    /// Triangulate non-simplicial facets with Qhull's `Qt` option.
+    pub triangulate: bool,
+    pub qhull: QhullOptions,
+}
+
+/// Options for Delaunay triangulation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DelaunayOptions {
+    /// Compute the furthest-site triangulation using `Qu`.
+    pub furthest_site: bool,
+    pub qhull: QhullOptions,
+}
+
+/// Options for Voronoi-diagram construction.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoronoiOptions {
+    /// Compute the furthest-site Voronoi diagram using `Qu`.
+    pub furthest_site: bool,
+    pub qhull: QhullOptions,
 }
 
 /// Error returned while computing a convex hull, Delaunay triangulation,
@@ -180,6 +235,18 @@ impl<'a> QhullContext<'a> {
     fn read_error(&self) -> Result<String, ConvexHullError> {
         self.read_stream(qhull_context_read_error)
     }
+
+    fn read_area_volume(&self) -> Result<(coordT, coordT), ConvexHullError> {
+        let mut area = 0.0;
+        let mut volume = 0.0;
+        let result = unsafe { qhull_context_read_area_volume(self.raw, &mut area, &mut volume) };
+        if result != 0 || !area.is_finite() || !volume.is_finite() {
+            return Err(ConvexHullError::Context(
+                "Qhull did not produce finite area and volume values".into(),
+            ));
+        }
+        Ok((area, volume))
+    }
 }
 
 impl Drop for QhullContext<'_> {
@@ -206,9 +273,43 @@ impl QhullLibrary {
         points: &[coordT],
         dimension: usize,
     ) -> Result<ConvexHull, ConvexHullError> {
+        self.convex_hull_with_options(points, dimension, &ConvexHullOptions::default())
+    }
+
+    /// Computes a convex hull and returns its area, volume, facet normals,
+    /// facet neighbors, and input-point incidence.
+    pub fn convex_hull_with_options(
+        &self,
+        points: &[coordT],
+        dimension: usize,
+        options: &ConvexHullOptions,
+    ) -> Result<ConvexHull, ConvexHullError> {
         validate_points(points, dimension)?;
-        let output = self.run_qhull(points, dimension, "qhull o")?;
-        parse_off(&output)
+        validate_qhull_options(&options.qhull)?;
+        let mut arguments = vec!["o", "n", "Fn", "FN"];
+        if options.triangulate {
+            arguments.push("Qt");
+        }
+        let options = precision_options(&options.qhull);
+        let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
+        owned_arguments.extend(options);
+        let command = format!("qhull {}", owned_arguments.join(" "));
+
+        let (output, surface_area, volume) = self.run_qhull_with_count_and_area(
+            points,
+            dimension,
+            points.len() / dimension,
+            &command,
+        )?;
+        let (mut hull, _) = parse_off_prefix(&output)?;
+        let metadata = parse_convex_hull_metadata(&output, &hull, points.len() / dimension)?;
+        hull.facet_normals = metadata.facet_normals;
+        hull.facet_offsets = metadata.facet_offsets;
+        hull.facet_neighbors = metadata.facet_neighbors;
+        hull.point_facets = metadata.point_facets;
+        hull.surface_area = surface_area;
+        hull.volume = volume;
+        Ok(hull)
     }
 
     /// Computes a Delaunay triangulation of flat, row-major point coordinates.
@@ -220,8 +321,29 @@ impl QhullLibrary {
         points: &[coordT],
         dimension: usize,
     ) -> Result<DelaunayTriangulation, DelaunayError> {
+        self.delaunay_with_options(points, dimension, &DelaunayOptions::default())
+    }
+
+    /// Computes a Delaunay triangulation with furthest-site, triangulation,
+    /// and precision options.
+    pub fn delaunay_with_options(
+        &self,
+        points: &[coordT],
+        dimension: usize,
+        options: &DelaunayOptions,
+    ) -> Result<DelaunayTriangulation, DelaunayError> {
         validate_points(points, dimension)?;
-        let output = self.run_qhull(points, dimension, "qhull d Qt i")?;
+        validate_qhull_options(&options.qhull)?;
+        let mut arguments = vec!["d"];
+        if options.furthest_site {
+            arguments.push("Qu");
+        }
+        arguments.push("Qt");
+        arguments.push("i");
+        let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
+        owned_arguments.extend(precision_options(&options.qhull));
+        let command = format!("qhull {}", owned_arguments.join(" "));
+        let output = self.run_qhull(points, dimension, &command)?;
         let simplices =
             crate::format::parse_delaunay(&output, dimension, points.len() / dimension)?;
 
@@ -241,8 +363,27 @@ impl QhullLibrary {
         points: &[coordT],
         dimension: usize,
     ) -> Result<VoronoiDiagram, VoronoiError> {
+        self.voronoi_with_options(points, dimension, &VoronoiOptions::default())
+    }
+
+    /// Computes a Voronoi diagram with furthest-site and precision options.
+    pub fn voronoi_with_options(
+        &self,
+        points: &[coordT],
+        dimension: usize,
+        options: &VoronoiOptions,
+    ) -> Result<VoronoiDiagram, VoronoiError> {
         validate_points(points, dimension)?;
-        let output = self.run_qhull(points, dimension, "qhull v o Fv")?;
+        validate_qhull_options(&options.qhull)?;
+        let mut arguments = vec!["v"];
+        if options.furthest_site {
+            arguments.push("Qu");
+        }
+        arguments.extend(["o", "Fv"]);
+        let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
+        owned_arguments.extend(precision_options(&options.qhull));
+        let command = format!("qhull {}", owned_arguments.join(" "));
+        let output = self.run_qhull(points, dimension, &command)?;
         crate::format::parse_voronoi(&output, dimension, points.len() / dimension)
     }
 
@@ -258,11 +399,28 @@ impl QhullLibrary {
         dimension: usize,
         feasible_point: &[coordT],
     ) -> Result<HalfspaceIntersection, HalfspaceError> {
+        self.halfspace_intersection_with_options(
+            halfspaces,
+            dimension,
+            feasible_point,
+            &QhullOptions::default(),
+        )
+    }
+
+    /// Intersects halfspaces with configurable Qhull precision options.
+    pub fn halfspace_intersection_with_options(
+        &self,
+        halfspaces: &[coordT],
+        dimension: usize,
+        feasible_point: &[coordT],
+        options: &QhullOptions,
+    ) -> Result<HalfspaceIntersection, HalfspaceError> {
         if dimension < 2 {
             return Err(QhullComputeError::InvalidInput(
                 "dimension must be at least 2",
             ));
         }
+        validate_qhull_options(options)?;
         if feasible_point.len() != dimension {
             return Err(QhullComputeError::InvalidInput(
                 "feasible point coordinate count must equal dimension",
@@ -297,7 +455,9 @@ impl QhullLibrary {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let command = format!("qhull H{feasible_point_argument} Fp");
+        let mut arguments = vec![format!("H{feasible_point_argument}"), "Fp".to_string()];
+        arguments.extend(precision_options(options));
+        let command = format!("qhull {}", arguments.join(" "));
         let output = self.run_qhull_with_count(halfspaces, row_width, halfspace_count, &command)?;
         parse_halfspace_intersection(&output, dimension)
     }
@@ -319,6 +479,33 @@ impl QhullLibrary {
         point_count: usize,
         command_text: &str,
     ) -> Result<String, QhullComputeError> {
+        self.run_qhull_internal(points, dimension, point_count, command_text, false)
+            .map(|(output, _)| output)
+    }
+
+    fn run_qhull_with_count_and_area(
+        &self,
+        points: &[coordT],
+        dimension: usize,
+        point_count: usize,
+        command_text: &str,
+    ) -> Result<(String, coordT, coordT), QhullComputeError> {
+        let (output, measures) =
+            self.run_qhull_internal(points, dimension, point_count, command_text, true)?;
+        let (area, volume) = measures.ok_or_else(|| {
+            QhullComputeError::Context("Qhull area calculation was not performed".into())
+        })?;
+        Ok((output, area, volume))
+    }
+
+    fn run_qhull_internal(
+        &self,
+        points: &[coordT],
+        dimension: usize,
+        point_count: usize,
+        command_text: &str,
+        calculate_area: bool,
+    ) -> Result<(String, Option<(coordT, coordT)>), QhullComputeError> {
         let dimension = c_int::try_from(dimension).map_err(|_| {
             QhullComputeError::InvalidInput("dimension exceeds Qhull's integer range")
         })?;
@@ -351,7 +538,15 @@ impl QhullLibrary {
             });
         }
 
-        context.read_output()
+        let measures = if calculate_area {
+            unsafe {
+                (self.fns().qh_getarea)(context.raw, qhull_context_facet_list(context.raw));
+            }
+            Some(context.read_area_volume()?)
+        } else {
+            None
+        };
+        Ok((context.read_output()?, measures))
     }
 }
 
@@ -361,6 +556,7 @@ fn validate_points(points: &[coordT], dimension: usize) -> Result<(), QhullCompu
             "dimension must be at least 2",
         ));
     }
+
     if points.len() % dimension != 0 {
         return Err(QhullComputeError::InvalidInput(
             "coordinate count must be divisible by dimension",
@@ -377,4 +573,83 @@ fn validate_points(points: &[coordT], dimension: usize) -> Result<(), QhullCompu
         ));
     }
     Ok(())
+}
+
+fn validate_qhull_options(options: &QhullOptions) -> Result<(), QhullComputeError> {
+    if options
+        .joggle
+        .is_some_and(|value| !value.is_finite() || value < 0.0)
+    {
+        return Err(QhullComputeError::InvalidInput(
+            "joggle magnitude must be finite and non-negative",
+        ));
+    }
+    if options
+        .max_roundoff
+        .is_some_and(|value| !value.is_finite() || value <= 0.0)
+    {
+        return Err(QhullComputeError::InvalidInput(
+            "maximum roundoff must be finite and greater than zero",
+        ));
+    }
+    if options.joggle.is_some() && options.exact_merges {
+        return Err(QhullComputeError::InvalidInput(
+            "joggled input and exact facet merging cannot be enabled together",
+        ));
+    }
+    Ok(())
+}
+
+fn precision_options(options: &QhullOptions) -> Vec<String> {
+    let mut arguments = Vec::new();
+    if let Some(magnitude) = options.joggle {
+        if magnitude == 0.0 {
+            arguments.push("QJ".to_string());
+        } else {
+            arguments.push(format!("QJ{magnitude}"));
+        }
+    }
+    if options.exact_merges {
+        arguments.push("Qx".to_string());
+    }
+    if let Some(max_roundoff) = options.max_roundoff {
+        arguments.push(format!("E{max_roundoff}"));
+    }
+    arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QhullOptions, precision_options, validate_qhull_options};
+
+    #[test]
+    fn builds_precision_option_arguments() {
+        let options = QhullOptions {
+            joggle: Some(0.25),
+            exact_merges: false,
+            max_roundoff: Some(1e-6),
+        };
+        assert_eq!(precision_options(&options), vec!["QJ0.25", "E0.000001"]);
+        assert!(validate_qhull_options(&options).is_ok());
+    }
+
+    #[test]
+    fn rejects_incompatible_or_invalid_precision_options() {
+        assert!(
+            validate_qhull_options(&QhullOptions {
+                joggle: Some(0.0),
+                exact_merges: true,
+                max_roundoff: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_qhull_options(&QhullOptions {
+                joggle: None,
+                exact_merges: false,
+                max_roundoff: Some(0.0),
+            })
+            .is_err()
+        );
+    }
 }

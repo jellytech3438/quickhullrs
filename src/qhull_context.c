@@ -76,6 +76,20 @@ int qhull_context_read_error(qhT *qh, char **data, size_t *length) {
     return read_stream(((qhull_context *)qh)->errfile, data, length);
 }
 
+void *qhull_context_facet_list(qhT *qh) {
+    return ((qhull_context *)qh)->qh.facet_list;
+}
+
+int qhull_context_read_area_volume(qhT *qh, double *area, double *volume) {
+    qhull_context *context = (qhull_context *)qh;
+    if (!context->qh.hasAreaVolume) {
+        return -1;
+    }
+    *area = context->qh.totarea;
+    *volume = context->qh.totvol;
+    return 0;
+}
+
 void qhull_context_free_buffer(char *buffer) {
     free(buffer);
 }

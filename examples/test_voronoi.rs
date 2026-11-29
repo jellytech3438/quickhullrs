@@ -1,4 +1,4 @@
-use quickhull::{QhullLibrary, VoronoiVertex};
+use quickhull::{QhullLibrary, VoronoiOptions, VoronoiVertex};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = match std::env::args_os().nth(1) {
@@ -28,6 +28,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .all(|ridge| ridge.sites.iter().all(|&site| site < planar.regions.len()))
     );
+    let furthest = library.voronoi_with_options(
+        &planar_sites,
+        2,
+        &VoronoiOptions {
+            furthest_site: true,
+            ..VoronoiOptions::default()
+        },
+    )?;
+    assert_eq!(furthest.regions.len(), planar_sites.len() / 2);
+    assert!(!furthest.ridges.is_empty());
 
     let spatial_sites = [
         0.0, 0.0, 0.0, //
@@ -53,10 +63,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!(
-        "Qhull {}: Voronoi checks passed ({} 2D ridges, {} 3D ridges).",
+        "Qhull {}: Voronoi checks passed ({} 2D ridges, {} 3D ridges, {} furthest-site ridges).",
         library.version(),
         planar.ridges.len(),
-        spatial.ridges.len()
+        spatial.ridges.len(),
+        furthest.ridges.len()
     );
     Ok(())
 }

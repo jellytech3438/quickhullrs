@@ -8,8 +8,8 @@ pub mod sys;
 pub use display::{LoadingError, QhullError};
 pub use fns::{QhullFunctions, QhullLibrary};
 pub use hull::{
-    ConvexHull, ConvexHullError, DelaunayError, DelaunayTriangulation, HalfspaceError,
-    HalfspaceIntersection, QhullComputeError, VoronoiDiagram, VoronoiError, VoronoiRidge,
-    VoronoiVertex,
+    ConvexHull, ConvexHullError, ConvexHullOptions, DelaunayError, DelaunayOptions,
+    DelaunayTriangulation, HalfspaceError, HalfspaceIntersection, QhullComputeError, QhullOptions,
+    VoronoiDiagram, VoronoiError, VoronoiOptions, VoronoiRidge, VoronoiVertex,
 };
 pub use sys as ffi;

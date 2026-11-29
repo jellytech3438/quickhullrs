@@ -17,6 +17,7 @@ impl Debug for QhullFunctions {
             .field("qh_qhull", &(self.qh_qhull as usize))
             .field("qh_check_output", &(self.qh_check_output as usize))
             .field("qh_produce_output", &(self.qh_produce_output as usize))
+            .field("qh_getarea", &(self.qh_getarea as usize))
             .finish()
     }
 }

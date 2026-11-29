@@ -51,3 +51,6 @@ pub type PFN_qh_check_output = unsafe extern "C" fn(qh: *mut qhT);
 
 #[allow(non_camel_case_types)]
 pub type PFN_qh_produce_output = unsafe extern "C" fn(qh: *mut qhT);
+
+#[allow(non_camel_case_types)]
+pub type PFN_qh_getarea = unsafe extern "C" fn(qh: *mut qhT, facetlist: *mut c_void);

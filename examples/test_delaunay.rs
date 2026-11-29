@@ -1,4 +1,4 @@
-use quickhull::QhullLibrary;
+use quickhull::{DelaunayOptions, QhullLibrary, QhullOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = match std::env::args_os().nth(1) {
@@ -23,6 +23,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "invalid planar Delaunay simplices: {:?}",
         planar.simplices
     );
+    let furthest = library.delaunay_with_options(
+        &planar_points,
+        2,
+        &DelaunayOptions {
+            furthest_site: true,
+            qhull: QhullOptions {
+                joggle: Some(0.0),
+                ..QhullOptions::default()
+            },
+        },
+    )?;
+    assert!(!furthest.simplices.is_empty());
+    assert!(
+        furthest.simplices.iter().all(|simplex| {
+            simplex.len() == 3 && simplex.iter().all(|&index| index < planar_points.len() / 2)
+        }),
+        "invalid furthest-site Delaunay simplices: {:?}",
+        furthest.simplices
+    );
 
     let spatial_points = [
         0.0, 0.0, 0.0, // origin
@@ -46,10 +65,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!(
-        "Qhull {}: Delaunay checks passed ({} triangles, {} tetrahedra).",
+        "Qhull {}: Delaunay checks passed ({} triangles, {} tetrahedra, {} furthest-site triangles).",
         library.version(),
         planar.simplices.len(),
-        spatial.simplices.len()
+        spatial.simplices.len(),
+        furthest.simplices.len()
     );
     Ok(())
 }

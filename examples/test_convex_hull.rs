@@ -1,4 +1,4 @@
-use quickhull::QhullLibrary;
+use quickhull::{ConvexHullOptions, QhullLibrary, QhullOptions};
 
 fn contains_vertex(vertices: &[Vec<f64>], expected: &[f64]) -> bool {
     vertices.iter().any(|vertex| {
@@ -28,6 +28,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(tetrahedron.dimension, 3);
     assert_eq!(tetrahedron.vertices.len(), 4);
     assert_eq!(tetrahedron.facets.len(), 4);
+    assert_eq!(tetrahedron.facet_normals.len(), 4);
+    assert_eq!(tetrahedron.facet_offsets.len(), 4);
+    assert_eq!(tetrahedron.facet_neighbors.len(), 4);
+    assert_eq!(tetrahedron.point_facets.len(), 5);
+    assert!(tetrahedron.point_facets[4].is_empty());
+    assert!(
+        (tetrahedron.surface_area - (3.0 + 3.0_f64.sqrt()) / 2.0).abs() < 1e-10,
+        "unexpected tetrahedron surface area: {}",
+        tetrahedron.surface_area
+    );
+    assert!(
+        (tetrahedron.volume - 1.0 / 6.0).abs() < 1e-10,
+        "unexpected tetrahedron volume: {}",
+        tetrahedron.volume
+    );
+    for (facet_index, facet) in tetrahedron.facets.iter().enumerate() {
+        let normal = &tetrahedron.facet_normals[facet_index];
+        let offset = tetrahedron.facet_offsets[facet_index];
+        let norm = normal.iter().map(|value| value * value).sum::<f64>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-10);
+        assert!(
+            facet.iter().all(|&vertex_index| {
+                (normal
+                    .iter()
+                    .zip(&tetrahedron.vertices[vertex_index])
+                    .map(|(n, x)| n * x)
+                    .sum::<f64>()
+                    + offset)
+                    .abs()
+                    < 1e-10
+            }),
+            "facet normal/offset does not describe facet {facet_index}"
+        );
+        assert!(
+            tetrahedron.facet_neighbors[facet_index]
+                .iter()
+                .all(|&neighbor| neighbor < tetrahedron.facets.len() && neighbor != facet_index)
+        );
+    }
     for expected in [
         &[0.0, 0.0, 0.0][..],
         &[1.0, 0.0, 0.0][..],
@@ -61,6 +100,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(square.dimension, 2);
     assert_eq!(square.vertices.len(), 4);
     assert_eq!(square.facets.len(), 4);
+    assert_eq!(square.facet_normals.len(), 4);
+    assert_eq!(square.facet_offsets.len(), 4);
+    assert_eq!(square.facet_neighbors.len(), 4);
+    assert_eq!(square.point_facets.len(), 5);
+    assert!(square.point_facets[4].is_empty());
+    assert!((square.surface_area - 8.0).abs() < 1e-10);
+    assert!((square.volume - 4.0).abs() < 1e-10);
     assert!(
         square
             .facets
@@ -70,8 +116,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         square.facets
     );
 
+    let cube_points = [
+        -1.0, -1.0, -1.0, //
+        1.0, -1.0, -1.0, //
+        1.0, 1.0, -1.0, //
+        -1.0, 1.0, -1.0, //
+        -1.0, -1.0, 1.0, //
+        1.0, -1.0, 1.0, //
+        1.0, 1.0, 1.0, //
+        -1.0, 1.0, 1.0,
+    ];
+    let merged_cube = library.convex_hull(&cube_points, 3)?;
+    let triangulated_cube = library.convex_hull_with_options(
+        &cube_points,
+        3,
+        &ConvexHullOptions {
+            triangulate: true,
+            qhull: QhullOptions {
+                max_roundoff: Some(1e-6),
+                ..QhullOptions::default()
+            },
+        },
+    )?;
+    assert_eq!(merged_cube.facets.len(), 6);
+    assert_eq!(triangulated_cube.facets.len(), 12);
+    assert!((triangulated_cube.surface_area - 24.0).abs() < 1e-10);
+    assert!((triangulated_cube.volume - 8.0).abs() < 1e-10);
+
     println!(
-        "Qhull {}: 3D tetrahedron and 2D square hull checks passed.",
+        "Qhull {}: hull geometry, metadata, measures, and Qt checks passed.",
         library.version()
     );
     Ok(())
