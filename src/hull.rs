@@ -1,11 +1,4 @@
-use crate::{
-    QhullFunctions, QhullLibrary,
-    ffi::coordT,
-    format::{
-        parse_convex_hull_metadata, parse_direct_hull_metadata, parse_halfspace_intersection,
-    },
-    sys,
-};
+use crate::{QhullFunctions, QhullLibrary, ffi::coordT, sys};
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     ptr,
@@ -34,48 +27,6 @@ unsafe extern "C" {
     ) -> c_int;
     fn qhull_context_free_buffer(buffer: *mut c_char);
     fn qhull_context_destroy(qh: *mut sys::qhT);
-}
-
-/// Convex hull output. Facet indices refer to entries in `vertices`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConvexHull {
-    pub dimension: usize,
-    pub vertices: Vec<Vec<f64>>,
-    pub facets: Vec<Vec<usize>>,
-    /// Outward-facing unit normal for each facet. Rows align with `facets`.
-    pub facet_normals: Vec<Vec<f64>>,
-    /// Offset in `normal · point + offset = 0`. Rows align with `facets`.
-    pub facet_offsets: Vec<f64>,
-    /// Adjacent facet indices for each facet.
-    /// Adjacent facet indices. Negative values identify unprinted facets
-    /// by negated Qhull facet ID when `Pg`/`QVn` filtering is active.
-    pub facet_neighbors: Vec<Vec<isize>>,
-    /// Incident facet indices for each input point, including empty entries
-    /// for interior points.
-    pub point_facets: Vec<Vec<usize>>,
-    /// Total facet area reported by Qhull.
-    pub surface_area: f64,
-    /// Enclosed volume reported by Qhull (area for 2D hulls).
-    pub volume: f64,
-    /// Qhull facet identifiers. IDs align with `facets` and are distinct from
-    /// the facet indices used in Rust vectors.
-    pub facet_identifiers: Vec<usize>,
-    /// Added-point triangulation coordinates produced by Qhull's `Ft` output.
-    pub triangulated_vertices: Vec<Vec<f64>>,
-    /// Facets of the triangulated hull. Indices refer to
-    /// `triangulated_vertices`.
-    pub triangulated_facets: Vec<Vec<usize>>,
-    pub triangulated_edge_count: usize,
-    /// Area of each facet. Rows align with `facets`.
-    pub facet_areas: Vec<f64>,
-    /// Qhull centrum point of each facet. Rows align with `facets`.
-    pub facet_centrums: Vec<Vec<f64>>,
-    /// Inner plane below all vertices for each facet.
-    pub facet_inner_planes: Vec<FacetPlane>,
-    /// Outer plane above all points for each facet.
-    pub facet_outer_planes: Vec<FacetPlane>,
-    /// Points assigned to each facet by `Qc`/`Qi` (`Fc`). Rows align with facets.
-    pub facet_assigned_points: Vec<Vec<usize>>,
 }
 
 /// Tracing and verification options for Qhull's `T` options.
@@ -164,55 +115,6 @@ pub struct QhullOptions {
     pub trace: QhullTraceOptions,
 }
 
-/// Options for convex-hull construction.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ConvexHullOptions {
-    /// Triangulate non-simplicial facets with Qhull's `Qt` option.
-    pub triangulate: bool,
-    pub qhull: QhullOptions,
-}
-
-/// Qhull input scaling applied after the Delaunay/Voronoi projection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VoronoiScale {
-    #[default]
-    None,
-    UnitCube,
-    ScaleLastCoordinate,
-}
-
-/// Options for Delaunay triangulation.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DelaunayOptions {
-    /// Compute the furthest-site triangulation using `Qu`.
-    pub furthest_site: bool,
-    /// Use randomized outside-point processing (`Qr`) instead of furthest-point processing.
-    pub random_site: bool,
-    /// Add an infinity point above the lifted paraboloid (`Qz`) for cospherical inputs.
-    pub cospherical: bool,
-    /// Scale input coordinates for numerical stability.
-    pub scale: VoronoiScale,
-    pub qhull: QhullOptions,
-}
-
-/// Options for Voronoi-diagram construction.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct VoronoiOptions {
-    /// Compute the furthest-site Voronoi diagram using `Qu`.
-    pub furthest_site: bool,
-    /// Use randomized outside-point processing (`Qr`) instead of furthest-point processing.
-    pub random_site: bool,
-    /// Add an infinity point above the lifted paraboloid (`Qz`) for cospherical inputs.
-    pub cospherical: bool,
-    /// Scale input coordinates for numerical stability.
-    pub scale: VoronoiScale,
-    /// Include bounded separating hyperplanes (`Fi`).
-    pub bounded_hyperplanes: bool,
-    /// Include unbounded separating hyperplanes (`Fo`).
-    pub unbounded_hyperplanes: bool,
-    pub qhull: QhullOptions,
-}
-
 /// Error returned while computing a convex hull, Delaunay triangulation,
 /// Voronoi diagram, or halfspace intersection.
 #[derive(Debug)]
@@ -237,68 +139,6 @@ pub type VoronoiError = QhullComputeError;
 
 /// Error returned by [`QhullLibrary::halfspace_intersection`].
 pub type HalfspaceError = QhullComputeError;
-
-/// Vertices of a halfspace intersection.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HalfspaceIntersection {
-    pub dimension: usize,
-    pub vertices: Vec<Vec<f64>>,
-}
-
-/// Delaunay simplices, expressed as indices into the original input points.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DelaunayTriangulation {
-    pub dimension: usize,
-    pub simplices: Vec<Vec<usize>>,
-}
-
-/// A Voronoi vertex. Qhull represents the unbounded vertex with a sentinel;
-/// this API exposes it explicitly instead of as a coordinate.
-#[derive(Clone, Debug, PartialEq)]
-pub enum VoronoiVertex {
-    Infinity,
-    Finite(Vec<f64>),
-}
-
-/// A facet hyperplane in Hessian-normal form: `normal · point + offset = 0`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FacetPlane {
-    pub normal: Vec<f64>,
-    pub offset: f64,
-}
-
-/// A separating perpendicular-bisector hyperplane for a pair of Voronoi sites.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VoronoiHyperplane {
-    pub sites: [usize; 2],
-    pub normal: Vec<f64>,
-    pub offset: f64,
-}
-
-/// One Voronoi ridge shared by two input sites.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VoronoiRidge {
-    pub sites: [usize; 2],
-    /// Indices into [`VoronoiDiagram::vertices`], including the infinity
-    /// vertex where the ridge is unbounded.
-    pub vertices: Vec<usize>,
-}
-
-/// Voronoi diagram for the input sites.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VoronoiDiagram {
-    pub dimension: usize,
-    pub vertices: Vec<VoronoiVertex>,
-    /// Regions are in input-site order; each entry lists indices into `vertices`.
-    pub regions: Vec<Vec<usize>>,
-    pub ridges: Vec<VoronoiRidge>,
-    /// Bounded separating hyperplanes (`Fi`), if requested.
-    pub bounded_hyperplanes: Vec<VoronoiHyperplane>,
-    /// Unbounded separating hyperplanes (`Fo`), if requested.
-    pub unbounded_hyperplanes: Vec<VoronoiHyperplane>,
-    /// Region index added for the Qhull infinity site (`Qz`), if present.
-    pub infinity_region_index: Option<usize>,
-}
 
 impl std::fmt::Display for QhullComputeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -414,256 +254,7 @@ impl Drop for QhullContext<'_> {
 }
 
 impl QhullLibrary {
-    /// Computes a convex hull from flat, row-major point coordinates.
-    ///
-    /// Facet indices in the result refer to `ConvexHull::vertices`. Qhull headers
-    /// used to build this crate must match the runtime library version.
-    pub fn convex_hull(
-        &self,
-        points: &[coordT],
-        dimension: usize,
-    ) -> Result<ConvexHull, ConvexHullError> {
-        self.convex_hull_with_options(points, dimension, &ConvexHullOptions::default())
-    }
-
-    /// Computes a convex hull and returns its area, volume, facet normals,
-    /// facet neighbors, and input-point incidence.
-    pub fn convex_hull_with_options(
-        &self,
-        points: &[coordT],
-        dimension: usize,
-        options: &ConvexHullOptions,
-    ) -> Result<ConvexHull, ConvexHullError> {
-        validate_points(points, dimension)?;
-        validate_qhull_options(&options.qhull)?;
-        validate_filter_options(&options.qhull, dimension, points.len() / dimension)?;
-        let mut arguments = vec!["o", "Ft", "FC", "Fi", "Fo"];
-        if options.qhull.keep_coplanar || options.qhull.keep_interior {
-            arguments.push("Fc");
-        }
-        if options.triangulate {
-            arguments.push("Qt");
-        }
-        let options = precision_options(&options.qhull);
-        let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
-        owned_arguments.extend(options);
-        let command = format!("qhull {}", owned_arguments.join(" "));
-
-        let (output, direct_metadata) = self.run_qhull_with_count_and_metadata(
-            points,
-            dimension,
-            points.len() / dimension,
-            &command,
-        )?;
-        let mut hull = parse_direct_hull_metadata(&direct_metadata)?;
-        let output_metadata = parse_convex_hull_metadata(&output, &hull, points.len() / dimension)?;
-        hull.triangulated_vertices = output_metadata.triangulated_vertices;
-        hull.triangulated_facets = output_metadata.triangulated_facets;
-        hull.triangulated_edge_count = output_metadata.triangulated_edge_count;
-        hull.facet_centrums = output_metadata.facet_centrums;
-        hull.facet_inner_planes = output_metadata.facet_inner_planes;
-        hull.facet_outer_planes = output_metadata.facet_outer_planes;
-        hull.facet_assigned_points = output_metadata.facet_assigned_points;
-        Ok(hull)
-    }
-
-    /// Computes a Delaunay triangulation of flat, row-major point coordinates.
-    ///
-    /// Each simplex contains `dimension + 1` indices into the original input
-    /// point array. Degenerate input sets are reported as Qhull errors.
-    pub fn delaunay(
-        &self,
-        points: &[coordT],
-        dimension: usize,
-    ) -> Result<DelaunayTriangulation, DelaunayError> {
-        self.delaunay_with_options(points, dimension, &DelaunayOptions::default())
-    }
-
-    /// Computes a Delaunay triangulation with furthest-site, triangulation,
-    /// and precision options.
-    pub fn delaunay_with_options(
-        &self,
-        points: &[coordT],
-        dimension: usize,
-        options: &DelaunayOptions,
-    ) -> Result<DelaunayTriangulation, DelaunayError> {
-        validate_points(points, dimension)?;
-        validate_qhull_options(&options.qhull)?;
-        validate_filter_options(&options.qhull, dimension, points.len() / dimension)?;
-        if options.furthest_site && options.random_site {
-            return Err(QhullComputeError::InvalidInput(
-                "furthest-site and random-site modes cannot be enabled together",
-            ));
-        }
-        let mut arguments = vec!["d"];
-        if options.furthest_site {
-            arguments.push("Qu");
-        }
-        if options.random_site {
-            arguments.push("Qr");
-        }
-        if options.cospherical {
-            arguments.push("Qz");
-        }
-        match options.scale {
-            VoronoiScale::None => {}
-            VoronoiScale::UnitCube => arguments.push("QbB"),
-            VoronoiScale::ScaleLastCoordinate => arguments.push("Qbb"),
-        }
-        arguments.push("Qt");
-        arguments.push("i");
-        let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
-        owned_arguments.extend(precision_options(&options.qhull));
-        let command = format!("qhull {}", owned_arguments.join(" "));
-        let output = self.run_qhull(points, dimension, &command)?;
-        let simplices =
-            crate::format::parse_delaunay(&output, dimension, points.len() / dimension)?;
-
-        Ok(DelaunayTriangulation {
-            dimension,
-            simplices,
-        })
-    }
-
-    /// Computes the Voronoi diagram for flat, row-major input-site coordinates.
-    ///
-    /// Regions are in input-site order. Unbounded regions reference the
-    /// [`VoronoiVertex::Infinity`] vertex. Ridge site and vertex indices are
-    /// zero-based.
-    pub fn voronoi(
-        &self,
-        points: &[coordT],
-        dimension: usize,
-    ) -> Result<VoronoiDiagram, VoronoiError> {
-        self.voronoi_with_options(points, dimension, &VoronoiOptions::default())
-    }
-
-    /// Computes a Voronoi diagram with furthest-site and precision options.
-    pub fn voronoi_with_options(
-        &self,
-        points: &[coordT],
-        dimension: usize,
-        options: &VoronoiOptions,
-    ) -> Result<VoronoiDiagram, VoronoiError> {
-        validate_points(points, dimension)?;
-        validate_qhull_options(&options.qhull)?;
-        validate_filter_options(&options.qhull, dimension, points.len() / dimension)?;
-        if options.furthest_site && options.random_site {
-            return Err(QhullComputeError::InvalidInput(
-                "furthest-site and random-site modes cannot be enabled together",
-            ));
-        }
-        let mut arguments = vec!["v"];
-        if options.furthest_site {
-            arguments.push("Qu");
-        }
-        if options.random_site {
-            arguments.push("Qr");
-        }
-        if options.cospherical {
-            arguments.push("Qz");
-        }
-        match options.scale {
-            VoronoiScale::None => {}
-            VoronoiScale::UnitCube => arguments.push("QbB"),
-            VoronoiScale::ScaleLastCoordinate => arguments.push("Qbb"),
-        }
-        arguments.extend(["o", "Fv"]);
-        if options.bounded_hyperplanes {
-            arguments.push("Fi");
-        }
-        if options.unbounded_hyperplanes {
-            arguments.push("Fo");
-        }
-        let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
-        owned_arguments.extend(precision_options(&options.qhull));
-        let command = format!("qhull {}", owned_arguments.join(" "));
-        let output = self.run_qhull(points, dimension, &command)?;
-        crate::format::parse_voronoi(
-            &output,
-            dimension,
-            points.len() / dimension,
-            options.bounded_hyperplanes,
-            options.unbounded_hyperplanes,
-        )
-    }
-
-    /// Intersects halfspaces of the form `normal * x + offset <= 0`.
-    ///
-    /// `halfspaces` is a flat, row-major array with `dimension + 1` values per
-    /// halfspace: the normal coefficients followed by the offset. `feasible_point`
-    /// must be strictly inside the intersection. This computes bounded
-    /// intersections; empty, unbounded, or degenerate results are reported by Qhull.
-    pub fn halfspace_intersection(
-        &self,
-        halfspaces: &[coordT],
-        dimension: usize,
-        feasible_point: &[coordT],
-    ) -> Result<HalfspaceIntersection, HalfspaceError> {
-        self.halfspace_intersection_with_options(
-            halfspaces,
-            dimension,
-            feasible_point,
-            &QhullOptions::default(),
-        )
-    }
-
-    /// Intersects halfspaces with configurable Qhull precision options.
-    pub fn halfspace_intersection_with_options(
-        &self,
-        halfspaces: &[coordT],
-        dimension: usize,
-        feasible_point: &[coordT],
-        options: &QhullOptions,
-    ) -> Result<HalfspaceIntersection, HalfspaceError> {
-        if dimension < 2 {
-            return Err(QhullComputeError::InvalidInput(
-                "dimension must be at least 2",
-            ));
-        }
-        validate_qhull_options(options)?;
-        if feasible_point.len() != dimension {
-            return Err(QhullComputeError::InvalidInput(
-                "feasible point coordinate count must equal dimension",
-            ));
-        }
-        let row_width = dimension
-            .checked_add(1)
-            .ok_or(QhullComputeError::InvalidInput("dimension is too large"))?;
-        if halfspaces.len() % row_width != 0 {
-            return Err(QhullComputeError::InvalidInput(
-                "halfspace coordinate count must be divisible by dimension + 1",
-            ));
-        }
-        let halfspace_count = halfspaces.len() / row_width;
-        if halfspace_count <= dimension {
-            return Err(QhullComputeError::InvalidInput(
-                "provide at least dimension + 1 halfspaces",
-            ));
-        }
-        if halfspaces
-            .iter()
-            .chain(feasible_point)
-            .any(|coordinate| !coordinate.is_finite())
-        {
-            return Err(QhullComputeError::InvalidInput(
-                "halfspaces and feasible point must contain only finite coordinates",
-            ));
-        }
-
-        let feasible_point_argument = feasible_point
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut arguments = vec![format!("H{feasible_point_argument}"), "Fp".to_string()];
-        arguments.extend(precision_options(options));
-        let command = format!("qhull {}", arguments.join(" "));
-        let output = self.run_qhull_with_count(halfspaces, row_width, halfspace_count, &command)?;
-        parse_halfspace_intersection(&output, dimension)
-    }
-
-    fn run_qhull(
+    pub(crate) fn run_qhull(
         &self,
         points: &[coordT],
         dimension: usize,
@@ -673,7 +264,7 @@ impl QhullLibrary {
         self.run_qhull_with_count(points, dimension, point_count, command_text)
     }
 
-    fn run_qhull_with_count(
+    pub(crate) fn run_qhull_with_count(
         &self,
         points: &[coordT],
         dimension: usize,
@@ -684,7 +275,7 @@ impl QhullLibrary {
             .map(|(output, _)| output)
     }
 
-    fn run_qhull_with_count_and_metadata(
+    pub(crate) fn run_qhull_with_count_and_metadata(
         &self,
         points: &[coordT],
         dimension: usize,
@@ -751,7 +342,10 @@ impl QhullLibrary {
     }
 }
 
-fn validate_points(points: &[coordT], dimension: usize) -> Result<(), QhullComputeError> {
+pub(crate) fn validate_points(
+    points: &[coordT],
+    dimension: usize,
+) -> Result<(), QhullComputeError> {
     if dimension < 2 {
         return Err(QhullComputeError::InvalidInput(
             "dimension must be at least 2",
@@ -776,7 +370,7 @@ fn validate_points(points: &[coordT], dimension: usize) -> Result<(), QhullCompu
     Ok(())
 }
 
-fn validate_qhull_options(options: &QhullOptions) -> Result<(), QhullComputeError> {
+pub(crate) fn validate_qhull_options(options: &QhullOptions) -> Result<(), QhullComputeError> {
     if options
         .joggle
         .is_some_and(|value| !value.is_finite() || value < 0.0)
@@ -876,7 +470,7 @@ fn validate_qhull_options(options: &QhullOptions) -> Result<(), QhullComputeErro
     Ok(())
 }
 
-fn validate_filter_options(
+pub(crate) fn validate_filter_options(
     options: &QhullOptions,
     dimension: usize,
     point_count: usize,
@@ -911,7 +505,7 @@ fn validate_filter_options(
     Ok(())
 }
 
-fn precision_options(options: &QhullOptions) -> Vec<String> {
+pub(crate) fn precision_options(options: &QhullOptions) -> Vec<String> {
     let mut arguments = Vec::new();
     if let Some(magnitude) = options.joggle {
         if magnitude == 0.0 {

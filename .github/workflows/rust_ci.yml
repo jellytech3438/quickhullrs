@@ -18,10 +18,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install Qhull headers
+      - name: Install Qhull headers and CLI tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libqhull-dev
+          sudo apt-get install --yes libqhull-dev qhull-bin
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,8 +34,34 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run tests and compile all targets
+      - name: Prepare Qhull executable and library paths
+        run: |
+          mkdir -p /tmp/qhull-bin
+          ln -sf /usr/bin/qconvex /tmp/qhull-bin/qconvex
+          ln -sf /usr/bin/qdelaunay /tmp/qhull-bin/qdelaunay
+          ln -sf /usr/bin/qvoronoi /tmp/qhull-bin/qvoronoi
+          ln -sf /usr/bin/qhalf /tmp/qhull-bin/qhalf
+          QHULL_SO=$(ldconfig -p | awk '/libqhull_r\.so/{print $NF; exit}')
+          test -n "$QHULL_SO"
+          ln -sf "$QHULL_SO" /tmp/qhull-bin/libqhull_r.so
+
+      - name: Run unit and target tests
         run: cargo test --all-targets
 
       - name: Check all targets
         run: cargo check --all-targets
+
+      - name: Run convex hull geometry example
+        run: cargo run --example test_convex_hull -- /tmp/qhull-bin/libqhull_r.so
+
+      - name: Run Delaunay geometry example
+        run: cargo run --example test_delaunay -- /tmp/qhull-bin/libqhull_r.so
+
+      - name: Run Voronoi geometry example
+        run: cargo run --example test_voronoi -- /tmp/qhull-bin/libqhull_r.so
+
+      - name: Run halfspace geometry example
+        run: cargo run --example test_halfspace -- /tmp/qhull-bin/libqhull_r.so
+
+      - name: Compare geometry examples with Qhull executables
+        run: cargo run --example compare_qhull -- /tmp/qhull-bin
