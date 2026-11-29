@@ -1,0 +1,41 @@
+name: Rust CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on Ubuntu
+    runs-on: ubuntu-latest
+    env:
+      QHULL_INCLUDE_DIR: /usr/include/libqhull_r
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Qhull headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libqhull-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run tests and compile all targets
+        run: cargo test --all-targets
+
+      - name: Check all targets
+        run: cargo check --all-targets
