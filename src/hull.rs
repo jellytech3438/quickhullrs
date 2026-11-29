@@ -44,7 +44,9 @@ pub struct ConvexHull {
     /// Offset in `normal · point + offset = 0`. Rows align with `facets`.
     pub facet_offsets: Vec<f64>,
     /// Adjacent facet indices for each facet.
-    pub facet_neighbors: Vec<Vec<usize>>,
+    /// Adjacent facet indices. Negative values identify unprinted facets
+    /// by negated Qhull facet ID when `Pg`/`QVn` filtering is active.
+    pub facet_neighbors: Vec<Vec<isize>>,
     /// Incident facet indices for each input point, including empty entries
     /// for interior points.
     pub point_facets: Vec<Vec<usize>>,
@@ -52,9 +54,52 @@ pub struct ConvexHull {
     pub surface_area: f64,
     /// Enclosed volume reported by Qhull (area for 2D hulls).
     pub volume: f64,
+    /// Qhull facet identifiers. IDs align with `facets` and are distinct from
+    /// the facet indices used in Rust vectors.
+    pub facet_identifiers: Vec<usize>,
+    /// Added-point triangulation coordinates produced by Qhull's `Ft` output.
+    pub triangulated_vertices: Vec<Vec<f64>>,
+    /// Facets of the triangulated hull. Indices refer to
+    /// `triangulated_vertices`.
+    pub triangulated_facets: Vec<Vec<usize>>,
+    pub triangulated_edge_count: usize,
+    /// Area of each facet. Rows align with `facets`.
+    pub facet_areas: Vec<f64>,
+    /// Qhull centrum point of each facet. Rows align with `facets`.
+    pub facet_centrums: Vec<Vec<f64>>,
+    /// Inner plane below all vertices for each facet.
+    pub facet_inner_planes: Vec<FacetPlane>,
+    /// Outer plane above all points for each facet.
+    pub facet_outer_planes: Vec<FacetPlane>,
+    /// Points assigned to each facet by `Qc`/`Qi` (`Fc`). Rows align with facets.
+    pub facet_assigned_points: Vec<Vec<usize>>,
 }
 
-/// Precision and input-joggling options shared by Qhull calculations.
+/// Tracing and verification options for Qhull's `T` options.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QhullTraceOptions {
+    pub trace_level: Option<i32>,
+    pub annotate_output: bool,
+    pub stop_after_vertex: Option<i32>,
+    pub stop_after_cone_point: Option<i32>,
+    pub check_consistency: bool,
+    pub flush_output: bool,
+    pub progress_after_facets: Option<i32>,
+    pub nth_merge_trace: Option<i32>,
+    pub trace_point: Option<i32>,
+    pub rerun_count: Option<i32>,
+    pub collect_statistics: bool,
+    pub verify: bool,
+}
+
+/// A normal-coordinate filter for `Pdk:n` or `PDk:n`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FacetNormalFilter {
+    pub coordinate: usize,
+    pub threshold: f64,
+}
+
+/// Precision, merge, filtering, print, and runtime options shared by calculations.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QhullOptions {
     /// Add random perturbation using `QJ`; `Some(0.0)` requests Qhull's default
@@ -64,6 +109,56 @@ pub struct QhullOptions {
     pub exact_merges: bool,
     /// Set Qhull's maximum roundoff error with `E`.
     pub max_roundoff: Option<f64>,
+    /// Randomly rotate input points with `QRn`. Negative values omit rotation;
+    /// zero uses time as the seed and positive values use that seed.
+    pub random_rotation: Option<i32>,
+    /// Keep coplanar points with their nearest facet (`Qc`).
+    pub keep_coplanar: bool,
+    /// Keep interior points with their nearest facet (`Qi`).
+    pub keep_interior: bool,
+    /// Select facets that include this input point for `Qg`/`Pg`/`QVn`.
+    pub good_facet_point: Option<i32>,
+    /// Print only good facets (`Pg`).
+    pub print_good_facets: bool,
+    /// Print neighbors of good facets (`PG`).
+    pub print_good_neighbors: bool,
+    /// Force output despite precision problems (`Po`).
+    pub force_output: bool,
+    /// Suppress precision-problem reports (`Pp`).
+    pub suppress_precision_errors: bool,
+    /// Pre-merging centrum radius (`C-n`).
+    pub premerge_centrum: Option<f64>,
+    /// Post-merging centrum radius (`Cn`).
+    pub postmerge_centrum: Option<f64>,
+    /// Pre-merging maximum angle cosine (`A-n`).
+    pub premerge_max_angle: Option<f64>,
+    /// Post-merging maximum angle cosine (`An`).
+    pub postmerge_max_angle: Option<f64>,
+    /// Minimum distance for a point to be visible (`Vn`).
+    pub merge_visible_distance: Option<f64>,
+    /// Maximum distance below a facet for coplanar points (`Un`).
+    pub merge_coplanar_distance: Option<f64>,
+    /// Minimum outer-plane width (`Wn`).
+    pub merge_outer_distance: Option<f64>,
+    /// Turn off default pre-merging (`Q0`).
+    pub disable_premerge: bool,
+    /// Test vertex-neighbor convexity after post-merging (`Qv`).
+    pub verify_vertex_neighbors: bool,
+    /// Mark only the n largest facets good for printing (`PAn`).
+    pub largest_good_facets: Option<usize>,
+    /// Mark facets with area at least this value good for printing (`PFn`).
+    pub minimum_good_facet_area: Option<f64>,
+    /// Mark the n facets with the most merges good for printing (`PMn`).
+    pub most_merged_good_facets: Option<usize>,
+    /// Drop facets when normal[coordinate] <= threshold (`Pdk:n`).
+    pub drop_normal_below: Vec<FacetNormalFilter>,
+    /// Drop facets when normal[coordinate] >= threshold (`PDk:n`).
+    pub drop_normal_above: Vec<FacetNormalFilter>,
+    /// A point visible from which facets are marked good (`QGn`).
+    pub good_visible_facet_point: Option<i32>,
+    /// Build only facets needed to determine the good-facet output (`Qg`).
+    pub only_build_good_facets: bool,
+    pub trace: QhullTraceOptions,
 }
 
 /// Options for convex-hull construction.
@@ -74,11 +169,26 @@ pub struct ConvexHullOptions {
     pub qhull: QhullOptions,
 }
 
+/// Qhull input scaling applied after the Delaunay/Voronoi projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoronoiScale {
+    #[default]
+    None,
+    UnitCube,
+    ScaleLastCoordinate,
+}
+
 /// Options for Delaunay triangulation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DelaunayOptions {
     /// Compute the furthest-site triangulation using `Qu`.
     pub furthest_site: bool,
+    /// Use randomized outside-point processing (`Qr`) instead of furthest-point processing.
+    pub random_site: bool,
+    /// Add an infinity point above the lifted paraboloid (`Qz`) for cospherical inputs.
+    pub cospherical: bool,
+    /// Scale input coordinates for numerical stability.
+    pub scale: VoronoiScale,
     pub qhull: QhullOptions,
 }
 
@@ -87,6 +197,16 @@ pub struct DelaunayOptions {
 pub struct VoronoiOptions {
     /// Compute the furthest-site Voronoi diagram using `Qu`.
     pub furthest_site: bool,
+    /// Use randomized outside-point processing (`Qr`) instead of furthest-point processing.
+    pub random_site: bool,
+    /// Add an infinity point above the lifted paraboloid (`Qz`) for cospherical inputs.
+    pub cospherical: bool,
+    /// Scale input coordinates for numerical stability.
+    pub scale: VoronoiScale,
+    /// Include bounded separating hyperplanes (`Fi`).
+    pub bounded_hyperplanes: bool,
+    /// Include unbounded separating hyperplanes (`Fo`).
+    pub unbounded_hyperplanes: bool,
     pub qhull: QhullOptions,
 }
 
@@ -137,6 +257,21 @@ pub enum VoronoiVertex {
     Finite(Vec<f64>),
 }
 
+/// A facet hyperplane in Hessian-normal form: `normal · point + offset = 0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FacetPlane {
+    pub normal: Vec<f64>,
+    pub offset: f64,
+}
+
+/// A separating perpendicular-bisector hyperplane for a pair of Voronoi sites.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoronoiHyperplane {
+    pub sites: [usize; 2],
+    pub normal: Vec<f64>,
+    pub offset: f64,
+}
+
 /// One Voronoi ridge shared by two input sites.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoronoiRidge {
@@ -154,6 +289,12 @@ pub struct VoronoiDiagram {
     /// Regions are in input-site order; each entry lists indices into `vertices`.
     pub regions: Vec<Vec<usize>>,
     pub ridges: Vec<VoronoiRidge>,
+    /// Bounded separating hyperplanes (`Fi`), if requested.
+    pub bounded_hyperplanes: Vec<VoronoiHyperplane>,
+    /// Unbounded separating hyperplanes (`Fo`), if requested.
+    pub unbounded_hyperplanes: Vec<VoronoiHyperplane>,
+    /// Region index added for the Qhull infinity site (`Qz`), if present.
+    pub infinity_region_index: Option<usize>,
 }
 
 impl std::fmt::Display for QhullComputeError {
@@ -286,7 +427,10 @@ impl QhullLibrary {
     ) -> Result<ConvexHull, ConvexHullError> {
         validate_points(points, dimension)?;
         validate_qhull_options(&options.qhull)?;
-        let mut arguments = vec!["o", "n", "Fn", "FN"];
+        let mut arguments = vec!["o", "n", "Fn", "FN", "FI", "Ft", "Fa", "FC", "Fi", "Fo"];
+        if options.qhull.keep_coplanar || options.qhull.keep_interior {
+            arguments.push("Fc");
+        }
         if options.triangulate {
             arguments.push("Qt");
         }
@@ -307,6 +451,15 @@ impl QhullLibrary {
         hull.facet_offsets = metadata.facet_offsets;
         hull.facet_neighbors = metadata.facet_neighbors;
         hull.point_facets = metadata.point_facets;
+        hull.facet_identifiers = metadata.facet_identifiers;
+        hull.triangulated_vertices = metadata.triangulated_vertices;
+        hull.triangulated_facets = metadata.triangulated_facets;
+        hull.triangulated_edge_count = metadata.triangulated_edge_count;
+        hull.facet_areas = metadata.facet_areas;
+        hull.facet_centrums = metadata.facet_centrums;
+        hull.facet_inner_planes = metadata.facet_inner_planes;
+        hull.facet_outer_planes = metadata.facet_outer_planes;
+        hull.facet_assigned_points = metadata.facet_assigned_points;
         hull.surface_area = surface_area;
         hull.volume = volume;
         Ok(hull)
@@ -334,9 +487,25 @@ impl QhullLibrary {
     ) -> Result<DelaunayTriangulation, DelaunayError> {
         validate_points(points, dimension)?;
         validate_qhull_options(&options.qhull)?;
+        if options.furthest_site && options.random_site {
+            return Err(QhullComputeError::InvalidInput(
+                "furthest-site and random-site modes cannot be enabled together",
+            ));
+        }
         let mut arguments = vec!["d"];
         if options.furthest_site {
             arguments.push("Qu");
+        }
+        if options.random_site {
+            arguments.push("Qr");
+        }
+        if options.cospherical {
+            arguments.push("Qz");
+        }
+        match options.scale {
+            VoronoiScale::None => {}
+            VoronoiScale::UnitCube => arguments.push("QbB"),
+            VoronoiScale::ScaleLastCoordinate => arguments.push("Qbb"),
         }
         arguments.push("Qt");
         arguments.push("i");
@@ -375,16 +544,44 @@ impl QhullLibrary {
     ) -> Result<VoronoiDiagram, VoronoiError> {
         validate_points(points, dimension)?;
         validate_qhull_options(&options.qhull)?;
+        if options.furthest_site && options.random_site {
+            return Err(QhullComputeError::InvalidInput(
+                "furthest-site and random-site modes cannot be enabled together",
+            ));
+        }
         let mut arguments = vec!["v"];
         if options.furthest_site {
             arguments.push("Qu");
         }
+        if options.random_site {
+            arguments.push("Qr");
+        }
+        if options.cospherical {
+            arguments.push("Qz");
+        }
+        match options.scale {
+            VoronoiScale::None => {}
+            VoronoiScale::UnitCube => arguments.push("QbB"),
+            VoronoiScale::ScaleLastCoordinate => arguments.push("Qbb"),
+        }
         arguments.extend(["o", "Fv"]);
+        if options.bounded_hyperplanes {
+            arguments.push("Fi");
+        }
+        if options.unbounded_hyperplanes {
+            arguments.push("Fo");
+        }
         let mut owned_arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_string()).collect();
         owned_arguments.extend(precision_options(&options.qhull));
         let command = format!("qhull {}", owned_arguments.join(" "));
         let output = self.run_qhull(points, dimension, &command)?;
-        crate::format::parse_voronoi(&output, dimension, points.len() / dimension)
+        crate::format::parse_voronoi(
+            &output,
+            dimension,
+            points.len() / dimension,
+            options.bounded_hyperplanes,
+            options.unbounded_hyperplanes,
+        )
     }
 
     /// Intersects halfspaces of the form `normal * x + offset <= 0`.
@@ -597,6 +794,81 @@ fn validate_qhull_options(options: &QhullOptions) -> Result<(), QhullComputeErro
             "joggled input and exact facet merging cannot be enabled together",
         ));
     }
+    if options.good_facet_point.is_some()
+        && (options.premerge_centrum.is_some()
+            || options.postmerge_centrum.is_some()
+            || options.premerge_max_angle.is_some()
+            || options.postmerge_max_angle.is_some()
+            || options.exact_merges)
+    {
+        return Err(QhullComputeError::InvalidInput(
+            "QVn may not be used with facet merging",
+        ));
+    }
+    for (name, value) in [
+        ("premerge centrum", options.premerge_centrum),
+        ("postmerge centrum", options.postmerge_centrum),
+        ("merge outer distance", options.merge_outer_distance),
+    ] {
+        if value.is_some_and(|value| !value.is_finite() || value < 0.0) {
+            return Err(QhullComputeError::InvalidInput(name));
+        }
+    }
+    for value in [options.premerge_max_angle, options.postmerge_max_angle] {
+        if value.is_some_and(|value| !value.is_finite() || !(-1.0..=1.0).contains(&value)) {
+            return Err(QhullComputeError::InvalidInput(
+                "merge maximum angles must be finite cosine values",
+            ));
+        }
+    }
+    if options
+        .merge_visible_distance
+        .is_some_and(|value| !value.is_finite())
+        || options
+            .merge_coplanar_distance
+            .is_some_and(|value| !value.is_finite())
+    {
+        return Err(QhullComputeError::InvalidInput(
+            "merge distances must be finite",
+        ));
+    }
+    if options.trace.rerun_count.is_some_and(|value| value <= 0) {
+        return Err(QhullComputeError::InvalidInput(
+            "T rerun count must be greater than zero",
+        ));
+    }
+    if options.largest_good_facets.is_some_and(|value| value == 0) {
+        return Err(QhullComputeError::InvalidInput(
+            "PAn facet count must be greater than zero",
+        ));
+    }
+    if options
+        .most_merged_good_facets
+        .is_some_and(|value| value == 0)
+    {
+        return Err(QhullComputeError::InvalidInput(
+            "PMn facet count must be greater than zero",
+        ));
+    }
+    if options
+        .minimum_good_facet_area
+        .is_some_and(|value| !value.is_finite() || value < 0.0)
+    {
+        return Err(QhullComputeError::InvalidInput(
+            "PFn minimum facet area must be finite and non-negative",
+        ));
+    }
+    for filter in options
+        .drop_normal_below
+        .iter()
+        .chain(&options.drop_normal_above)
+    {
+        if !filter.threshold.is_finite() {
+            return Err(QhullComputeError::InvalidInput(
+                "facet normal filter thresholds must be finite",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -615,6 +887,125 @@ fn precision_options(options: &QhullOptions) -> Vec<String> {
     if let Some(max_roundoff) = options.max_roundoff {
         arguments.push(format!("E{max_roundoff}"));
     }
+    if let Some(rotation) = options.random_rotation {
+        arguments.push(format!("QR{rotation}"));
+    }
+    if options.keep_coplanar {
+        arguments.push("Qc".to_string());
+    }
+    if options.keep_interior {
+        arguments.push("Qi".to_string());
+    }
+    if options.only_build_good_facets || options.good_visible_facet_point.is_some() {
+        arguments.push("Qg".to_string());
+    }
+    if let Some(point) = options.good_visible_facet_point {
+        arguments.push(format!("QG{point}"));
+    }
+    if options.good_facet_point.is_some() {
+        arguments.push("Qg".to_string());
+        let point = options.good_facet_point.unwrap();
+        arguments.push(format!("QV{point}"));
+        arguments.push("Q0".to_string());
+    }
+    if let Some(count) = options.largest_good_facets {
+        arguments.push(format!("PA{count}"));
+    }
+    if let Some(area) = options.minimum_good_facet_area {
+        arguments.push(format!("PF{area}"));
+    }
+    if let Some(count) = options.most_merged_good_facets {
+        arguments.push(format!("PM{count}"));
+    }
+    for filter in &options.drop_normal_below {
+        arguments.push(format!("Pd{}:{}", filter.coordinate, filter.threshold));
+    }
+    for filter in &options.drop_normal_above {
+        arguments.push(format!("PD{}:{}", filter.coordinate, filter.threshold));
+    }
+    if options.print_good_facets
+        || options.good_facet_point.is_some()
+        || options.good_visible_facet_point.is_some()
+        || options.largest_good_facets.is_some()
+        || options.minimum_good_facet_area.is_some()
+        || options.most_merged_good_facets.is_some()
+    {
+        arguments.push("Pg".to_string());
+    }
+    if options.print_good_neighbors {
+        arguments.push("PG".to_string());
+    }
+    if options.force_output {
+        arguments.push("Po".to_string());
+    }
+    if options.suppress_precision_errors {
+        arguments.push("Pp".to_string());
+    }
+    if let Some(value) = options.premerge_centrum {
+        arguments.push(format!("C-{value}"));
+    }
+    if let Some(value) = options.postmerge_centrum {
+        arguments.push(format!("C{value}"));
+    }
+    if let Some(value) = options.premerge_max_angle {
+        arguments.push(format!("A-{value}"));
+    }
+    if let Some(value) = options.postmerge_max_angle {
+        arguments.push(format!("A{value}"));
+    }
+    if let Some(value) = options.merge_visible_distance {
+        arguments.push(format!("V{value}"));
+    }
+    if let Some(value) = options.merge_coplanar_distance {
+        arguments.push(format!("U{value}"));
+    }
+    if let Some(value) = options.merge_outer_distance {
+        arguments.push(format!("W{value}"));
+    }
+    if options.disable_premerge {
+        arguments.push("Q0".to_string());
+    }
+    if options.verify_vertex_neighbors {
+        arguments.push("Qv".to_string());
+    }
+
+    let trace = &options.trace;
+    if let Some(level) = trace.trace_level {
+        arguments.push(format!("T{level}"));
+    }
+    if trace.annotate_output {
+        arguments.push("Ta".to_string());
+    }
+    if let Some(vertex) = trace.stop_after_vertex {
+        arguments.push(format!("TA{vertex}"));
+    }
+    if let Some(point) = trace.stop_after_cone_point {
+        arguments.push(format!("TC{point}"));
+    }
+    if trace.check_consistency {
+        arguments.push("Tc".to_string());
+    }
+    if trace.flush_output {
+        arguments.push("Tf".to_string());
+    }
+    if let Some(facets) = trace.progress_after_facets {
+        arguments.push(format!("TF{facets}"));
+    }
+    if let Some(merge) = trace.nth_merge_trace {
+        arguments.push(format!("TM{merge}"));
+    }
+    if let Some(point) = trace.trace_point {
+        arguments.push(format!("TP{point}"));
+    }
+    if let Some(reruns) = trace.rerun_count {
+        arguments.push(format!("TR{reruns}"));
+    }
+    if trace.collect_statistics {
+        arguments.push("Ts".to_string());
+    }
+    if trace.verify {
+        arguments.push("Tv".to_string());
+    }
     arguments
 }
 
@@ -628,9 +1019,77 @@ mod tests {
             joggle: Some(0.25),
             exact_merges: false,
             max_roundoff: Some(1e-6),
+            ..QhullOptions::default()
         };
         assert_eq!(precision_options(&options), vec!["QJ0.25", "E0.000001"]);
         assert!(validate_qhull_options(&options).is_ok());
+    }
+
+    #[test]
+    fn builds_control_options() {
+        let options = QhullOptions {
+            random_rotation: Some(7),
+            keep_coplanar: true,
+            keep_interior: true,
+            print_good_facets: true,
+            print_good_neighbors: true,
+            force_output: true,
+            suppress_precision_errors: true,
+            premerge_centrum: Some(1e-8),
+            postmerge_centrum: Some(1e-7),
+            premerge_max_angle: Some(0.99),
+            postmerge_max_angle: Some(0.98),
+            merge_visible_distance: Some(1e-9),
+            merge_coplanar_distance: Some(1e-10),
+            merge_outer_distance: Some(1e-9),
+            verify_vertex_neighbors: true,
+            largest_good_facets: Some(4),
+            minimum_good_facet_area: Some(1e-6),
+            most_merged_good_facets: Some(3),
+            drop_normal_below: vec![super::FacetNormalFilter {
+                coordinate: 0,
+                threshold: -0.5,
+            }],
+            drop_normal_above: vec![super::FacetNormalFilter {
+                coordinate: 2,
+                threshold: 0.5,
+            }],
+            good_visible_facet_point: Some(-1),
+            only_build_good_facets: true,
+            trace: super::QhullTraceOptions {
+                verify: true,
+                collect_statistics: true,
+                rerun_count: Some(3),
+                ..super::QhullTraceOptions::default()
+            },
+            ..QhullOptions::default()
+        };
+        let arguments = precision_options(&options);
+        assert!(arguments.contains(&"QR7".to_string()));
+        assert!(arguments.contains(&"Qc".to_string()));
+        assert!(arguments.contains(&"Qi".to_string()));
+        assert!(arguments.contains(&"Pg".to_string()));
+        assert!(arguments.contains(&"PG".to_string()));
+        assert!(arguments.contains(&"Po".to_string()));
+        assert!(arguments.contains(&"Pp".to_string()));
+        assert!(arguments.contains(&"C-0.00000001".to_string()));
+        assert!(arguments.contains(&"C0.0000001".to_string()));
+        assert!(arguments.contains(&"A-0.99".to_string()));
+        assert!(arguments.contains(&"A0.98".to_string()));
+        assert!(arguments.contains(&"V0.000000001".to_string()));
+        assert!(arguments.contains(&"U0.0000000001".to_string()));
+        assert!(arguments.contains(&"W0.000000001".to_string()));
+        assert!(arguments.contains(&"Qv".to_string()));
+        assert!(arguments.contains(&"Tv".to_string()));
+        assert!(arguments.contains(&"Ts".to_string()));
+        assert!(arguments.contains(&"TR3".to_string()));
+        assert!(arguments.contains(&"PA4".to_string()));
+        assert!(arguments.contains(&"PF0.000001".to_string()));
+        assert!(arguments.contains(&"PM3".to_string()));
+        assert!(arguments.contains(&"Pd0:-0.5".to_string()));
+        assert!(arguments.contains(&"PD2:0.5".to_string()));
+        assert!(arguments.contains(&"Qg".to_string()));
+        assert!(arguments.contains(&"QG-1".to_string()));
     }
 
     #[test]
@@ -640,6 +1099,7 @@ mod tests {
                 joggle: Some(0.0),
                 exact_merges: true,
                 max_roundoff: None,
+                ..QhullOptions::default()
             })
             .is_err()
         );
@@ -648,6 +1108,7 @@ mod tests {
                 joggle: None,
                 exact_merges: false,
                 max_roundoff: Some(0.0),
+                ..QhullOptions::default()
             })
             .is_err()
         );

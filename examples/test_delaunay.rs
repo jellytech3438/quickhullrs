@@ -1,4 +1,4 @@
-use quickhull::{DelaunayOptions, QhullLibrary, QhullOptions};
+use quickhull::{DelaunayOptions, QhullLibrary, QhullOptions, VoronoiScale};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = match std::env::args_os().nth(1) {
@@ -32,6 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 joggle: Some(0.0),
                 ..QhullOptions::default()
             },
+            ..DelaunayOptions::default()
         },
     )?;
     assert!(!furthest.simplices.is_empty());
@@ -42,6 +43,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "invalid furthest-site Delaunay simplices: {:?}",
         furthest.simplices
     );
+
+    let extended = library.delaunay_with_options(
+        &planar_points,
+        2,
+        &DelaunayOptions {
+            cospherical: true,
+            scale: VoronoiScale::UnitCube,
+            ..DelaunayOptions::default()
+        },
+    )?;
+    assert!(!extended.simplices.is_empty());
+
+    let random = library.delaunay_with_options(
+        &planar_points,
+        2,
+        &DelaunayOptions {
+            random_site: true,
+            cospherical: true,
+            ..DelaunayOptions::default()
+        },
+    )?;
+    assert!(!random.simplices.is_empty());
 
     let spatial_points = [
         0.0, 0.0, 0.0, // origin
@@ -65,11 +88,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!(
-        "Qhull {}: Delaunay checks passed ({} triangles, {} tetrahedra, {} furthest-site triangles).",
+        "Qhull {}: Delaunay checks passed ({} triangles, {} tetrahedra, {} furthest, {} cospherical, {} random-site).",
         library.version(),
         planar.simplices.len(),
         spatial.simplices.len(),
-        furthest.simplices.len()
+        furthest.simplices.len(),
+        extended.simplices.len(),
+        random.simplices.len()
     );
     Ok(())
 }

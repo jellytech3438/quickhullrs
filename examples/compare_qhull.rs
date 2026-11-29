@@ -427,6 +427,9 @@ fn parse_voronoi(output: &str, dimension: usize) -> Result<VoronoiDiagram, Box<d
         vertices,
         regions,
         ridges,
+        bounded_hyperplanes: Vec::new(),
+        unbounded_hyperplanes: Vec::new(),
+        infinity_region_index: None,
     })
 }
 

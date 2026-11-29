@@ -1,4 +1,4 @@
-use quickhull::{QhullLibrary, VoronoiOptions, VoronoiVertex};
+use quickhull::{QhullLibrary, VoronoiOptions, VoronoiScale, VoronoiVertex};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let library = match std::env::args_os().nth(1) {
@@ -39,6 +39,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(furthest.regions.len(), planar_sites.len() / 2);
     assert!(!furthest.ridges.is_empty());
 
+    let extended = library.voronoi_with_options(
+        &planar_sites,
+        2,
+        &VoronoiOptions {
+            cospherical: true,
+            scale: VoronoiScale::UnitCube,
+            bounded_hyperplanes: true,
+            unbounded_hyperplanes: true,
+            ..VoronoiOptions::default()
+        },
+    )?;
+    assert_eq!(extended.dimension, 2);
+    assert!(extended.regions.len() >= planar_sites.len() / 2);
+
+    let random = library.voronoi_with_options(
+        &planar_sites,
+        2,
+        &VoronoiOptions {
+            random_site: true,
+            cospherical: true,
+            ..VoronoiOptions::default()
+        },
+    )?;
+    assert!(random.regions.len() >= planar_sites.len() / 2);
+
     let spatial_sites = [
         0.0, 0.0, 0.0, //
         1.0, 0.0, 0.0, //
@@ -63,11 +88,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!(
-        "Qhull {}: Voronoi checks passed ({} 2D ridges, {} 3D ridges, {} furthest-site ridges).",
+        "Qhull {}: Voronoi checks passed ({} 2D ridges, {} 3D ridges, {} furthest-site ridges, {} bounded hyperplanes, {} unbounded hyperplanes).",
         library.version(),
         planar.ridges.len(),
         spatial.ridges.len(),
-        furthest.ridges.len()
+        furthest.ridges.len(),
+        extended.bounded_hyperplanes.len(),
+        extended.unbounded_hyperplanes.len()
     );
     Ok(())
 }
